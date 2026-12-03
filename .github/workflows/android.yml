@@ -1,65 +1,231 @@
-name: Android CI
+name: Android Release
+
+# 客户端唯一构建/发布入口：只认 mgmt 分支上的 vX.Y.Z tag（master/vendor 的 tag 直接失败）。
+# 固定签名变量存放在私有 Secrets 仓 alwaysgot200/Secrets 的 ci/autojs6-client.env，
+# 经本仓 Actions Secret SECRETS_REPO_PAT 读取；APK 直接作为本仓 Release 附件，
+# 不产生 Actions 制品（管理仓部署时按版本比较结果同步该 Release）。
 
 on:
   push:
-    branches: [ "master" ]
-  pull_request:
-    branches: [ "master" ]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
 
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
-
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # tag 是仓库级的：必须指向 mgmt 上的提交。versionCode 沿用
+      # 1000000 + major*10000 + minor*100 + patch，且必须大于已发布版本，
+      # 否则已装设备无法同签名覆盖升级。
+      - name: Guard tag and resolve version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          if [[ ! "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::tag '$TAG' 必须是 vX.Y.Z 形式"; exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+          CODE=$((1000000 + BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3]))
+          git fetch --no-tags origin mgmt
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::$TAG 不在 mgmt 分支上（客户端只在 mgmt 发布）"; exit 1
+          fi
+          LATEST=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 50 \
+                     --json tagName --jq '.[].tagName' \
+                   | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          if [ -n "$LATEST" ]; then
+            IFS=. read -r lm ln lp <<< "${LATEST#v}"
+            OLD=$((1000000 + lm * 10000 + ln * 100 + lp))
+            [ "$CODE" -gt "$OLD" ] \
+              || { echo "::error::versionCode $CODE 不大于已发布 $LATEST，设备无法覆盖升级"; exit 1; }
+          fi
+          {
+            echo "VERSION=$VERSION"
+            echo "VERSION_CODE=$CODE"
+          } >> "$GITHUB_ENV"
+          echo "::notice::publish $TAG (versionCode=$CODE)"
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '21'
           distribution: 'temurin'
           cache: gradle
 
-      - name: Install CMake 3.10.2 manually
+      # 两次构建（inrt+app）会安装多个 NDK、native 中间产物双份、APK 约 860MB，
+      # 曾因磁盘不足在 Stage 阶段 ENOSPC。清理的都是本作业用不到的预装内容。
+      - name: Free runner disk space
         run: |
-          wget https://cmake.org/files/v3.10/cmake-3.10.2-Linux-x86_64.sh
+          set -euo pipefail
+          df -h /
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker system prune -af --volumes || true
+          fi
+          sudo rm -rf "$ANDROID_SDK_ROOT"/ndk/27.3.13750724 \
+                      "$ANDROID_SDK_ROOT"/ndk/28.2.13676358 \
+                      "$ANDROID_SDK_ROOT"/ndk/29.0.14206865 || true
+          sudo rm -rf /opt/ghc "$AGENT_TOOLSDIRECTORY"/CodeQL \
+                      /usr/local/share/boost "$ANDROID_SDK_ROOT"/.temp || true
+          df -h /
+
+      # paddle-ocr 固定需要 CMake 3.10.2（见 version.properties），runner 预装版本不符
+      - name: Install CMake 3.10.2 and Ninja
+        run: |
+          wget -q https://cmake.org/files/v3.10/cmake-3.10.2-Linux-x86_64.sh
           chmod +x cmake-3.10.2-Linux-x86_64.sh
           sudo ./cmake-3.10.2-Linux-x86_64.sh --skip-license --prefix=/usr/local
-          
-      - name: Install Ninja
-        run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build
+
+      # AGP 8.9 的 strip 任务解析默认 NDK 27.0，但它不会被自动下载；
+      # 缺失时原生库带调试符号入包（arm64 约多 4MB 压缩体积）。
+      - name: Install AGP-default NDK for native symbol stripping
+        run: |
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.0.12077973" < <(yes)
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build with Gradle (assembleInrtRelease)
-        run: ./gradlew assembleInrtRelease
+      # Kotlin 2.3 元数据 + AGP 8.9 内置旧 R8 会让 D8 dexing 崩溃；
+      # 在 pluginManagement.buildscript 注入 version catalog 选定的 R8。
+      - name: Override build-time R8 for Kotlin 2.3 metadata
+        run: |
+          python3 - <<'PY'
+          import re
 
-      - name: Build with Gradle (assembleAppRelease)
-        run: ./gradlew assembleAppRelease
+          p = "settings.gradle.kts"
+          toml = open("gradle/libs.versions.toml", encoding="utf-8").read()
+          ver = re.search(r'^r8 = "([^"]+)"', toml, re.M).group(1)
+          s = open(p, encoding="utf-8").read()
+          anchor = (
+              "        dependencies {\n"
+              "            notations.classpath.forEach { classpath(it) }\n"
+              "        }"
+          )
+          assert s.count(anchor) == 1, "pluginManagement buildscript anchor not found uniquely"
+          inject = anchor.replace(
+              "            notations.classpath.forEach",
+              '            classpath("com.android.tools:r8:%s")\n' % ver
+              + "            notations.classpath.forEach",
+          )
+          open(p, "w", encoding="utf-8").write(s.replace(anchor, inject))
+          print("Injected R8", ver)
+          PY
 
-      - name: Upload arm64 artifacts
-        id: upload-arm64-apk
-        uses: actions/upload-artifact@v4
+      - name: Checkout Secrets store
+        uses: actions/checkout@v5
         with:
-          name: release-arm64-apk
-          path: app/build/outputs/apk/app/release/*-arm64-v8a.apk
-        continue-on-error: true
+          repository: alwaysgot200/Secrets
+          ref: main
+          token: ${{ secrets.SECRETS_REPO_PAT }}
+          path: secrets-store
+          sparse-checkout: ci
 
-      - name: Upload armv7 artifacts
-        id: upload-armv7-apk
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-armv7-apk
-          path: app/build/outputs/apk/app/release/*-v7a.apk
-        continue-on-error: true
+      - name: Load signing vars from Secrets store
+        shell: bash
+        run: |
+          set -euo pipefail
+          env_file=secrets-store/ci/autojs6-client.env
+          [ -f "$env_file" ] || { echo "::error::Secrets 仓缺少 ci/autojs6-client.env"; exit 1; }
+          while IFS= read -r line || [ -n "$line" ]; do
+            line=${line%$'\r'}
+            case "$line" in ''|'#'*) continue ;; esac
+            key=${line%%=*}
+            value=${line#*=}
+            [[ "$key" =~ ^(APK_KEYSTORE_B64|APK_KEYSTORE_PASSWORD|APK_KEYSTORE_ALIAS)$ ]] || continue
+            if [[ "$value" == \"*\" ]]; then value=${value#\"}; value=${value%\"}; fi
+            if [ -n "$value" ]; then echo "::add-mask::$value"; fi
+            # keystore 是含 NUL 的二进制：只原样写入 env，由下一步管道 base64 -d 落盘
+            echo "$key=$value" >> "$GITHUB_ENV"
+          done < "$env_file"
 
-      - name: Upload universal artifacts
-        id: upload-universal-apk
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-universal-apk
-          path: app/build/outputs/apk/app/release/*-universal.apk
-        continue-on-error: true
+      - name: Pin version.properties to tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re
+
+          path = "version.properties"
+          text = open(path, encoding="utf-8").read()
+          for key in ("VERSION_NAME", "VERSION_BUILD"):
+              value = os.environ["VERSION"] if key == "VERSION_NAME" else os.environ["VERSION_CODE"]
+              text, n = re.subn(rf"^{key}=.*$", f"{key}={value}", text, count=1, flags=re.M)
+              assert n == 1, key
+          open(path, "w", encoding="utf-8", newline="").write(text)
+          print("pinned", os.environ["VERSION"], os.environ["VERSION_CODE"])
+          PY
+
+      # 路径约定（见 app/build.gradle.kts 的 Signs）：sign.properties 在工程根，
+      # storeFile 由 app 模块 file() 解析，故 keystore 落在 app/ci-release.keystore。
+      - name: Prepare signing keystore
+        run: |
+          set -euo pipefail
+          [ -n "${APK_KEYSTORE_B64:-}" ] || { echo "::error::缺少 APK_KEYSTORE_B64（Secrets 仓 ci/autojs6-client.env）"; exit 1; }
+          printf '%s' "$APK_KEYSTORE_B64" | base64 -d > app/ci-release.keystore
+          printf 'storeFile=ci-release.keystore\nstorePassword=%s\nkeyPassword=%s\nkeyAlias=%s\n' \
+            "$APK_KEYSTORE_PASSWORD" "$APK_KEYSTORE_PASSWORD" "$APK_KEYSTORE_ALIAS" > sign.properties
+
+      # 必须分两次调用：template.apk 由 inrt 构建末尾拷贝，app 构建再把它打进 assets/。
+      - name: Build Inrt Release APKs (template.apk)
+        run: ./gradlew assembleInrtRelease --console=plain 2>&1 | tee inrt-build.log
+
+      - name: Build App Release APKs
+        run: ./gradlew assembleAppRelease --console=plain 2>&1 | tee app-build.log
+
+      - name: Stage release APKs
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APK_DIR=app/build/outputs/apk/app/release
+          mv "$APK_DIR"/*-arm64-v8a.apk "$APK_DIR"/*-v7a.apk "$APK_DIR"/*-universal.apk dist/
+          ls -l dist/
+
+      # 防回归：模板必须在包内；构建日志不得出现 AGP 跳过 strip 的告警。
+      - name: Verify APK contents
+        run: |
+          set -euo pipefail
+          ARM64=dist/autojs6-v"$VERSION"-arm64-v8a.apk
+          [ -f "$ARM64" ] || { echo "::error::缺少 $ARM64"; exit 1; }
+          unzip -l "$ARM64" > apk-list.txt
+          grep -q 'assets/template.apk' apk-list.txt \
+            || { echo "::error::assets/template.apk 缺失（inrt 构建必须在 app 构建之前）"; exit 1; }
+          if grep -q 'Unable to strip the following libraries' app-build.log inrt-build.log; then
+            echo "::error::AGP 跳过了 native strip，APK 会带调试符号"; exit 1
+          fi
+          echo "APK verify OK: $ARM64"
+
+      - name: Publish Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          FILES=(dist/*.apk)
+          [ "${#FILES[@]}" -eq 3 ] || { echo "::error::期望 3 个 APK，实际 ${#FILES[@]}"; exit 1; }
+          NOTES="versionName ${VERSION} / versionCode ${VERSION_CODE} / commit ${GITHUB_SHA:0:7}"
+          for i in 1 2 3; do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" "${FILES[@]}" --clobber && break
+            else
+              gh release create "$GITHUB_REF_NAME" "${FILES[@]}" \
+                --title "AutoJs6 ${VERSION}" --notes "$NOTES" && break
+            fi
+            echo "::warning::Release 上传失败，$((i * 15))s 后重试"
+            sleep $((i * 15))
+            [ "$i" -lt 3 ] || { echo "::error::Release 上传 3 次均失败"; exit 1; }
+          done
+          gh release view "$GITHUB_REF_NAME"

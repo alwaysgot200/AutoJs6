@@ -167,3 +167,15 @@ MainActivity (ui/main/MainActivity.kt)                主界面，mgmt 零修改
 - [ ] app/inrt 双 debug flavor 构建通过；受影响链路按 MGMT_LAYER §9 冒烟通过
 - [ ] commit 前缀合规（mgmt:/custom:/vendor:fix:/vendor:build:）
 - [ ] 协议/挂钩/SP 键等冻结契约零改动（或已与服务端同改同验并更新 MGMT_LAYER）
+
+---
+
+## 8. 客户端发布（GitHub Actions）
+
+- **【强制】** 唯一构建/发布入口是 `.github/workflows/android.yml`（`Android Release`）：
+  只由 **mgmt 分支**上的 `vX.Y.Z` tag 触发；tag 不在 mgmt 或格式不符直接失败。
+- 版本口径：`VERSION_NAME=X.Y.Z`、`VERSION_BUILD=1000000 + major*10000 + minor*100 + patch`，
+  且必须大于本仓已发布版本（工作流内校验），保证已装设备同签名覆盖升级。
+- 签名变量存放在私有 Secrets 仓 `ci/autojs6-client.env`，经本仓 Actions Secret
+  `SECRETS_REPO_PAT` 读取；**【禁止】** 把 keystore/口令写进仓库、工作流或日志。
+- 产物（arm64-v8a / v7a / universal）发布到本仓 Release；管理平台部署时按版本比较结果同步站点。
