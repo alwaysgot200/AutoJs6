@@ -1468,6 +1468,12 @@
     <string name="mgmt_text_captcha_refresh_hint">点击图片刷新验证码</string>
     <string name="mgmt_text_login_submitting">正在登录…</string>
     <string name="mgmt_text_login_missing_fields">请输入账号、密码和验证码</string>
+    <!-- 设备授权：1000 积分 = 1 台/年，跨产品共享（方案 2026-12-05） -->
+    <string name="mgmt_text_device_kick_title">设备额度已满</string>
+    <string name="mgmt_text_device_kick_message">继续登录将下线最早授权的设备：%1$s</string>
+    <string name="mgmt_text_device_kick_confirm">下线它并继续登录</string>
+    <string name="mgmt_text_device_limit">当前产品免费设备位已占用且无付费额度，请先下线其他设备，或用卡密充值积分获取额度（1000 积分 = 1 台/年）</string>
+    <string name="mgmt_text_device_quota_busy">设备占位繁忙，请稍后重试</string>
     <string name="mgmt_text_captcha_load_failed">验证码加载失败，点击图片重试</string>
     <string name="mgmt_text_login_success_connected">登录成功，设备已连接</string>
     <string name="mgmt_text_login_success_pending">登录成功，但接入码尚未就绪，可点「连接设备」重试</string>

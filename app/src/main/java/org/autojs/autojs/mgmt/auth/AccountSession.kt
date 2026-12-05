@@ -99,14 +99,17 @@ object AccountSession {
         password: String,
         code: String,
         uuid: String,
+        confirmKick: Boolean = false,
+        confirmTicket: String? = null,
         callback: (Result<LoginResult>) -> Unit,
     ) {
         val username = usernameInput.trim()
-        AccountApiClient.login(username, password, code.trim(), uuid) { loginResult ->
+        AccountApiClient.login(username, password, code.trim(), uuid, confirmKick, confirmTicket) { loginResult ->
             val tokens = loginResult.getOrElse {
                 callback(Result.failure(it))
                 return@login
             }
+            // expire_in 已按设备额度到期时刻截断（方案 §8.1）：到点即视为未登录。
             val expireAt = System.currentTimeMillis() + (tokens.expiresInSeconds.coerceAtLeast(0L)) * 1000L
             runCatching {
                 AccountTokenStore.save(username, tokens.accessToken, tokens.refreshToken, expireAt)
@@ -116,7 +119,18 @@ object AccountSession {
                 return@login
             }
             MgmtPref.sessionEnabled = true
-            fetchAccessCodeAfterLogin(callback)
+            fetchAccessCodeAfterLogin { result ->
+                // 7170 二次确认后确实下线了另一台设备：把设备名带回展示层提示
+                callback(
+                    result.map { outcome ->
+                        outcome.copy(
+                            notice = outcome.notice ?: tokens.kickedDeviceName?.let {
+                                "已达设备上限，已下线 $it"
+                            },
+                        )
+                    },
+                )
+            }
         }
     }
 

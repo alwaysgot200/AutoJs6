@@ -314,6 +314,73 @@ object MgmtPlatformLoginMenu {
         binding.mgmtCaptchaImage.isClickable = true
         binding.mgmtCaptchaImage.setOnClickListener { loadCaptcha() }
 
+        // 7170 二次确认后重试：验证码已被上一轮登录消费，靠服务端下发的单次票据跳过，
+        // 因此这里不再清空/刷新验证码。
+        fun submitLogin(confirmKick: Boolean = false, confirmTicket: String? = null) {
+            val username = binding.mgmtUsername.text?.toString()?.trim().orEmpty()
+            val password = binding.mgmtPassword.text?.toString().orEmpty()
+            val code = binding.mgmtCaptcha.text?.toString()?.trim().orEmpty()
+            if (username.isEmpty() || password.isEmpty() || (captchaEnabled && code.isEmpty() && !confirmKick)) {
+                showError(ctx.getString(R.string.mgmt_text_login_missing_fields))
+                return
+            }
+            binding.mgmtLoginError.visibility = View.GONE
+            setBusy(true)
+            AccountSession.login(username, password, code, captchaUuid, confirmKick, confirmTicket) { loginResult ->
+                if (!dialog.isShowing) return@login
+                loginResult
+                    .onSuccess { outcome ->
+                        dialog.dismiss()
+                        if (outcome.accessCodeReady) {
+                            // 接入码已自动写入, 直接拉起 FGS 建正式持久连接。
+                            Mgmt.connectDevice(ctx.applicationContext)
+                            ViewUtils.showToast(ctx, R.string.mgmt_text_login_success_connected)
+                        } else {
+                            // 会话已建立, 但接入码拉取失败 (网络/超管): 明确原因, 可点「连接设备」重试。
+                            val msg = outcome.notice ?: ctx.getString(R.string.mgmt_text_login_success_pending)
+                            ViewUtils.showToast(ctx, msg, true)
+                        }
+                    }
+                    .onFailure { err ->
+                        setBusy(false)
+                        val kick = AccountApiClient.deviceKick(err)
+                        if (kick != null) {
+                            // 设备额度已满但可踢：确认后带票据重试，不消耗新的验证码。
+                            MaterialDialog.Builder(ctx)
+                                .title(R.string.mgmt_text_device_kick_title)
+                                .content(
+                                    ctx.getString(
+                                        R.string.mgmt_text_device_kick_message,
+                                        kick.deviceName.ifEmpty { kick.productKey },
+                                    ),
+                                )
+                                .negativeText(R.string.dialog_button_cancel)
+                                .negativeColorRes(R.color.dialog_button_default)
+                                .positiveText(R.string.mgmt_text_device_kick_confirm)
+                                .positiveColorRes(R.color.dialog_button_attraction)
+                                .onPositive { _, _ ->
+                                    submitLogin(true, kick.confirmTicket)
+                                }
+                                .show()
+                            return@onFailure
+                        }
+                        val apiError = err as? AccountApiClient.ApiException
+                        showError(
+                            if (apiError?.code == AccountApiClient.CODE_DEVICE_QUOTA_EXHAUSTED) {
+                                ctx.getString(R.string.mgmt_text_device_limit)
+                            } else if (apiError?.code == AccountApiClient.CODE_DEVICE_QUOTA_BUSY) {
+                                ctx.getString(R.string.mgmt_text_device_quota_busy)
+                            } else {
+                                err.message
+                            },
+                        )
+                        // 验证码一次性消费, 非 7170 失败后必须刷新。
+                        binding.mgmtCaptcha.text?.clear()
+                        loadCaptcha()
+                    }
+            }
+        }
+
         dialog = MaterialDialog.Builder(ctx)
             .customView(binding.root, false)
             .negativeText(R.string.dialog_button_cancel)
@@ -321,40 +388,7 @@ object MgmtPlatformLoginMenu {
             .positiveText(R.string.mgmt_text_account_login)
             .positiveColorRes(R.color.dialog_button_attraction)
             .autoDismiss(false)
-            .onPositive { d, _ ->
-                val username = binding.mgmtUsername.text?.toString()?.trim().orEmpty()
-                val password = binding.mgmtPassword.text?.toString().orEmpty()
-                val code = binding.mgmtCaptcha.text?.toString()?.trim().orEmpty()
-                if (username.isEmpty() || password.isEmpty() || (captchaEnabled && code.isEmpty())) {
-                    showError(ctx.getString(R.string.mgmt_text_login_missing_fields))
-                    return@onPositive
-                }
-                binding.mgmtLoginError.visibility = View.GONE
-                setBusy(true)
-                AccountSession.login(username, password, code, captchaUuid) { loginResult ->
-                    if (!d.isShowing) return@login
-                    loginResult
-                        .onSuccess { outcome ->
-                            d.dismiss()
-                            if (outcome.accessCodeReady) {
-                                // 接入码已自动写入, 直接拉起 FGS 建正式持久连接。
-                                Mgmt.connectDevice(ctx.applicationContext)
-                                ViewUtils.showToast(ctx, R.string.mgmt_text_login_success_connected)
-                            } else {
-                                // 会话已建立, 但接入码拉取失败 (网络/超管): 明确原因, 可点「连接设备」重试。
-                                val msg = outcome.notice ?: ctx.getString(R.string.mgmt_text_login_success_pending)
-                                ViewUtils.showToast(ctx, msg, true)
-                            }
-                        }
-                        .onFailure { err ->
-                            setBusy(false)
-                            showError(err.message)
-                            // 验证码一次性消费, 失败后必须刷新。
-                            binding.mgmtCaptcha.text?.clear()
-                            loadCaptcha()
-                        }
-                }
-            }
+            .onPositive { _, _ -> submitLogin() }
             .onNegative { d, _ -> d.dismiss() }
             .dismissListener {
                 // WebView 随 Dialog 销毁, 防止其持有 Activity Context 泄漏。

@@ -213,6 +213,12 @@
     <string name="mgmt_text_captcha_refresh_hint">Tap image to refresh</string>
     <string name="mgmt_text_login_submitting">Signing in…</string>
     <string name="mgmt_text_login_missing_fields">Please enter account, password and captcha</string>
+    <!-- Device licenses: 1000 points = 1 device/year, shared across products (plan 2026-12-05) -->
+    <string name="mgmt_text_device_kick_title">Device licenses full</string>
+    <string name="mgmt_text_device_kick_message">Continuing will sign out the earliest licensed device: %1$s</string>
+    <string name="mgmt_text_device_kick_confirm">Sign it out and continue</string>
+    <string name="mgmt_text_device_limit">This product\'s free seat is taken and the account has no paid licenses. Sign out another device, or recharge points with a card (1000 points = 1 device/year).</string>
+    <string name="mgmt_text_device_quota_busy">Device seats are busy right now, please try again in a moment</string>
     <string name="mgmt_text_captcha_load_failed">Captcha unavailable, tap image to retry</string>
     <string name="mgmt_text_login_success_connected">Signed in and connected</string>
     <string name="mgmt_text_login_success_pending">Signed in. Access code is not ready yet, tap \"Connect device\" to retry</string>
