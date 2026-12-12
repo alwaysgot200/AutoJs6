@@ -17,6 +17,7 @@ import org.autojs.autojs.mgmt.auth.AccountSession
 import org.autojs.autojs.mgmt.client.ConnectionState
 import org.autojs.autojs.mgmt.client.ManagementPlatformClient
 import org.autojs.autojs.mgmt.config.MgmtServerConfig
+import org.autojs.autojs.mgmt.pref.MgmtPref
 import org.autojs.autojs.ui.main.drawer.DrawerMenuGroup
 import org.autojs.autojs.ui.main.drawer.DrawerMenuItem
 import org.autojs.autojs.ui.main.drawer.DrawerMenuItemViewHolder
@@ -25,6 +26,7 @@ import org.autojs.autojs.util.ViewUtils
 import org.autojs.autojs6.R
 import org.autojs.autojs6.databinding.MgmtDialogLoginBinding
 import java.lang.ref.WeakReference
+import java.math.BigDecimal
 
 /**
  * 左侧抽屉「账号」分区 (挂钩 H9) 的全部逻辑, 由 [Mgmt.decorateDrawerMenuItems] 一行委托挂入。
@@ -48,22 +50,44 @@ object MgmtPlatformLoginMenu {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    /** 积分余额自动刷新节流 (连接状态变化会频繁触发; 用户点击时绕过)。 */
+    private const val WALLET_REFRESH_MIN_INTERVAL_MS = 30_000L
+
     private var weakRecyclerView: WeakReference<RecyclerView?> = WeakReference(null)
 
     init {
         // Client/Account 均保证回调 post 到主线程; 再次 post 统一时序。
-        ManagementPlatformClient.addConnectionStateListener { _ -> mainHandler.post { rebuild() } }
-        AccountSession.addListener { _ -> mainHandler.post { rebuild() } }
+        ManagementPlatformClient.addConnectionStateListener { _ ->
+            mainHandler.post {
+                maybeRefreshWallet()
+                rebuild()
+            }
+        }
+        AccountSession.addListener { loggedIn ->
+            mainHandler.post {
+                if (loggedIn) {
+                    maybeRefreshWallet(force = true)
+                } else {
+                    resetWallet()
+                }
+                rebuild()
+            }
+        }
     }
 
     /**
      * 在官方抽屉条目列表最前插入「账号」分区 (group + 当前状态条目), 返回新列表, 不改原列表。
      */
     @JvmStatic
-    fun decorate(origin: List<DrawerMenuItem>): List<DrawerMenuItem> = buildList {
-        add(DrawerMenuGroup(R.string.mgmt_text_account_group))
-        addAll(buildItems())
-        addAll(origin)
+    fun decorate(origin: List<DrawerMenuItem>): List<DrawerMenuItem> {
+        val decorated = buildList {
+            add(DrawerMenuGroup(R.string.mgmt_text_account_group))
+            addAll(buildItems())
+            addAll(origin)
+        }
+        // 抽屉首次构建时补一次积分 (含启动即登录的会话恢复路径; 内部有节流)。
+        mainHandler.post { maybeRefreshWallet() }
+        return decorated
     }
 
     // region 三态条目构建
@@ -124,14 +148,110 @@ object MgmtPlatformLoginMenu {
         primary.subtitle = GlobalAppContext.get()
             .getString(R.string.mgmt_text_account_subtitle, accountName, statusText)
 
+        val points = MgmtMarkerItem(R.drawable.mgmt_ic_points, R.string.mgmt_text_points_balance).apply {
+            subtitle = pointsSubtitle()
+            setAction { holder ->
+                rememberRecyclerView(holder)
+                maybeRefreshWallet(force = true, notifyFailure = true)
+            }
+        }
+
+        val recharge = MgmtMarkerItem(R.drawable.mgmt_ic_recharge, R.string.mgmt_action_recharge).apply {
+            subtitle = GlobalAppContext.get().getString(R.string.mgmt_text_recharge_subtitle)
+            setAction { holder ->
+                rememberRecyclerView(holder)
+                // 与好参谋同一充值商品页; 系统浏览器打开, APP 内不内嵌支付页。
+                Mgmt.openRecharge(holder.itemView.context.applicationContext)
+            }
+        }
+
         val logout = MgmtMarkerItem(R.drawable.mgmt_ic_login, R.string.mgmt_action_logout).apply {
             setAction { holder ->
                 rememberRecyclerView(holder)
                 confirmLogout(holder.itemView.context)
             }
         }
-        return listOf(primary, logout, marketItem)
+        return listOf(primary, points, recharge, logout, marketItem)
     }
+
+    // endregion
+
+    // region 积分余额与充值入口
+
+    /** 抽屉「积分余额」副标题状态, 仅主线程读写 (网络回调已 post 主线程)。 */
+    private var walletMilli: String? = null
+    private var walletOffline = false
+    private var walletLoading = false
+    private var walletRefreshedAtMillis = 0L
+    private var walletSnapshotLoaded = false
+
+    private fun pointsSubtitle(): String {
+        val ctx = GlobalAppContext.get()
+        loadWalletSnapshotIfNeeded()
+        val milli = walletMilli
+            ?: return ctx.getString(
+                if (walletLoading) R.string.mgmt_text_points_loading else R.string.mgmt_text_points_unknown,
+            )
+        val base = ctx.getString(R.string.mgmt_text_points_value, formatPoints(milli))
+        return if (walletOffline) base + ctx.getString(R.string.mgmt_text_points_offline_suffix) else base
+    }
+
+    /** 启动恢复会话时先用上次成功快照占位, 随后 [maybeRefreshWallet] 拉实时值。 */
+    private fun loadWalletSnapshotIfNeeded() {
+        if (walletSnapshotLoaded) return
+        walletSnapshotLoaded = true
+        if (AccountSession.isLoggedIn) {
+            walletMilli = MgmtPref.walletSnapshotMilli
+        }
+    }
+
+    /** 退出登录: 丢弃内存态; 持久快照已由 AccountSession 清除, 避免串号。 */
+    private fun resetWallet() {
+        walletMilli = null
+        walletOffline = false
+        walletLoading = false
+        walletRefreshedAtMillis = 0L
+        walletSnapshotLoaded = false
+    }
+
+    /**
+     * 拉取实时积分余额; 默认 30s 节流 (连接状态变化会频繁触发), 用户点击时强制刷新。
+     * 成功即覆盖离线快照; 失败保留旧值并标记离线, 首次加载失败可提示 toast。
+     */
+    private fun maybeRefreshWallet(force: Boolean = false, notifyFailure: Boolean = false) {
+        val token = AccountSession.accessToken()
+        if (!AccountSession.isLoggedIn || token.isNullOrEmpty()) return
+        if (walletLoading) return
+        val now = System.currentTimeMillis()
+        if (!force && now - walletRefreshedAtMillis < WALLET_REFRESH_MIN_INTERVAL_MS) return
+        walletLoading = true
+        walletRefreshedAtMillis = now
+        AccountApiClient.fetchWallet(token) { result ->
+            walletLoading = false
+            result
+                .onSuccess { wallet ->
+                    walletMilli = wallet.pointsBalanceMilli
+                    walletOffline = false
+                    MgmtPref.walletSnapshotMilli = wallet.pointsBalanceMilli
+                }
+                .onFailure { err ->
+                    walletOffline = walletMilli != null
+                    if (notifyFailure) {
+                        ViewUtils.showToast(
+                            GlobalAppContext.get(),
+                            err.message ?: GlobalAppContext.get().getString(R.string.mgmt_text_points_refresh_failed),
+                            true,
+                        )
+                    }
+                }
+            rebuild()
+        }
+    }
+
+    /** 毫积分字符串 → 积分 (÷1000, 去尾零); 解析失败回退原文。 */
+    private fun formatPoints(milli: String): String = runCatching {
+        BigDecimal(milli).divide(BigDecimal(1000)).stripTrailingZeros().toPlainString()
+    }.getOrDefault(milli)
 
     // endregion
 

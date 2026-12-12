@@ -38,6 +38,12 @@ object Mgmt {
     private const val TAG = "Mgmt"
 
     /**
+     * 充值/购买商品页 (单一配置点): 与好参谋共用 80fafa 商城商品页。
+     * 后续更换点卡商品时只改本常量; 抽屉「充值」入口一律走 [openRecharge]。
+     */
+    const val RECHARGE_URL = "https://www.80fafa.com/Goods/EB827AC2D47CA617"
+
+    /**
      * FGS 启动被系统拒绝时的重试延迟 (毫秒)。
      *
      * 典型场景: force-stop 后由非 Launcher 入口 (monkey/广播) 唤起, Application#onCreate
@@ -228,6 +234,22 @@ object Mgmt {
             ViewUtils.showToast(context, R.string.mgmt_text_register_open_browser)
         }.onFailure {
             Log.w(TAG, "open register page failed: ${it.message}")
+            ViewUtils.showToast(context, it.message ?: "open browser failed", true)
+        }
+    }
+
+    /**
+     * 充值入口: 系统浏览器打开 80fafa 商品页 (与注册一致, APP 内不内嵌支付页)。
+     */
+    @JvmStatic
+    fun openRecharge(context: Context) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(RECHARGE_URL))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            ViewUtils.showToast(context, R.string.mgmt_text_recharge_open_browser)
+        }.onFailure {
+            Log.w(TAG, "open recharge page failed: ${it.message}")
             ViewUtils.showToast(context, it.message ?: "open browser failed", true)
         }
     }

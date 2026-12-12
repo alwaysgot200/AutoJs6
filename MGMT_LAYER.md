@@ -20,7 +20,7 @@
 - 36 种消息协议（见 §5）、截图二进制媒体帧、触摸/手势注入、系统动作、远程停止脚本、JPEG 流式自推；
 - 脚本仓库查询/推送/增删改、运行与运行态上报、定时/广播任务、APK 安装；
 - 前台服务保活、运行时权限申请；
-- 左侧抽屉最前「登录」分区（设置页不再保留平台入口）：未登录弹窗填写地址/API Key 登录（弹窗回填上次凭证、行内进度与错误提示）；已登录弹窗展示租户名/设备 ID/服务器并可退出登录（退出保留凭证但不自动重连）。
+- 左侧抽屉最前「登录」分区（设置页不再保留平台入口）：未登录弹窗填写地址/API Key 登录（弹窗回填上次凭证、行内进度与错误提示）；已登录弹窗展示租户名/设备 ID/服务器并可退出登录（退出保留凭证但不自动重连）；登录后另有「积分余额」（`GET /point-card/wallet`，毫积分 ÷1000）与「充值」（系统浏览器打开 80fafa 商品页）两行。
 
 **明确不做**（避免与上游耦合、便于升级）
 
@@ -50,7 +50,7 @@ app/src/main/java/org/autojs/autojs/mgmt/
 ├── config/MgmtServerConfig.kt                      # 环境地址解析(主源集): 读构建类型 source set 的 MgmtEnv + debug SP 覆盖
 ├── core/DeviceFingerprint.kt                       # 统一设备指纹 ANDROID_ID（WS deviceId 与市场核销同源）
 ├── auth/AccountSession.kt                          # 账号会话编排: 登录/持久化/接入码下发/退出 + 三态事件
-├── auth/AccountApiClient.kt                        # /auth/code、/auth/login、/auth/logout（账号密码+图形验证码）
+├── auth/AccountApiClient.kt                        # /auth/code、/auth/login、/auth/logout、/point-card/wallet（账号密码+图形验证码）
 ├── auth/AccountTokenStore.kt                       # JWT AndroidKeyStore AES/GCM 加密 SP 持久化
 └── ui/
     ├── MgmtPlatformLoginMenu.kt                    # 抽屉「账号」分区三态状态机 + 账号登录弹窗 (H9, P1)
@@ -80,6 +80,7 @@ app/src/release/java/org/autojs/autojs/mgmt/config/MgmtEnv.kt   # 生产环境: 
 - `res/drawable/mgmt_ic_{server,key,person,smartphone,check_circle,content_copy}.xml`：弹窗图标（均为 24dp vector）；
 - `res/drawable/mgmt_ic_person_add.xml`、`mgmt_ic_link.xml`、`mgmt_ic_link_off.xml`：
   抽屉「免费注册 / 连接设备 / 断开连接」条目图标（P1 账号化）；
+- `res/drawable/mgmt_ic_points.xml`、`mgmt_ic_recharge.xml`：抽屉「积分余额 / 充值」条目图标（2026-12-12）；
 - `res/drawable/mgmt_bg_{icon_circle,icon_circle_connected,info_card}.xml`：弹窗圆标底/信息卡片底；
 - `res/layout/mgmt_dialog_login.xml`：账号登录表单（头部 + 账号 + 密码密文切换 + 图形验证码
   WebView（点击刷新，服务端开关关闭时整行隐藏）+ 行内错误/进度；**不再含服务器地址/API Key 输入**）；
@@ -104,6 +105,8 @@ app/src/release/java/org/autojs/autojs/mgmt/config/MgmtEnv.kt   # 生产环境: 
   - `key_$_management_platform_enabled`：登录态开关（boolean），语义等同"账号会话存在"：
     `AccountSession` 登录/恢复置 true、退出置 false；缺键（老版本升级）一律按未登录处理,
     需用租户账号重新登录一次（登录后自动拉到与历史值相同的 matchCode，WS 行为不变）；
+  - `key_$_management_platform_wallet_milli`：积分余额离线快照（毫积分字符串，非凭证）；
+    每次 `/point-card/wallet` 成功即覆盖，退出登录随账号数据一并清除，抽屉断网时展示旧值并标注（离线）；
   - 回落键：`key_$_server_address`（仅 debug 覆盖读取，无默认值副作用）。
 - 账号 JWT 持久化键（P1 新增，`mgmt_account_*`，AndroidKeyStore AES/GCM 密文，卸载即清）：
   `mgmt_account_username / mgmt_account_access_token / mgmt_account_refresh_token /
@@ -405,6 +408,16 @@ LocaleManager binder，与薄层无关），点等待/二次启动即恢复，�
 - SP 两字面值键逐字符不变；地址 release 恒为 `https://autojs6.80fafa.com`，
   debug 默认 `http://10.0.2.2:8080`（真机 `adb reverse` 后可用原键覆盖）；
 - 挂钩自检：H9 委托行未改，白名单外官方文件零改动（本轮无新挂钩点）。
+
+### 9.2 抽屉积分余额与充值入口（2026-12-12，无新挂钩点）
+
+- 已登录抽屉顺序：主行（连接/断开设备，副标题=账号·状态）→「积分余额」（副标题=余额，点按强制刷新）→
+  「充值」（副标题=80fafa 充值商城）→「退出登录」→「应用市场」；
+- 积分来源 `GET /api/v1/point-card/wallet`（Bearer），`pointsBalanceMilli` ÷1000 展示；
+  登录成功/连接状态变化/抽屉构建时自动拉取（30s 节流），失败保留离线快照并标「（离线）」；
+- 充值单一配置点 `Mgmt.RECHARGE_URL = https://www.80fafa.com/Goods/EB827AC2D47CA617`，系统浏览器打开；
+- 冒烟（1.100 模拟器 + 1.27）：reg990 账号登录后抽屉显示「990 points / 80fafa top-up store」，
+  点充值 Chrome 打开该 URL（logcat 原文可查），点积分行刷新不闪退、余额保持 990。
 
 ---
 

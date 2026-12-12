@@ -34,6 +34,9 @@ object MgmtPref {
      */
     private const val KEY_SESSION_ENABLED = "key_\$_management_platform_enabled"
 
+    /** 积分余额离线快照 (毫积分字符串; 非凭证, 与登录态同生命周期)。 */
+    private const val KEY_WALLET_MILLI = "key_\$_management_platform_wallet_milli"
+
     // 平台地址未填写时回落到上游"连接到计算机"地址 (key_$_server_address)。
     // 仅作为 debug 构建下的手工覆盖读取 (见 MgmtServerConfig)。
     private const val LEGACY_KEY_SERVER_ADDRESS = "key_\$_server_address"
@@ -77,5 +80,18 @@ object MgmtPref {
         get() = sharedPreferences.getBoolean(KEY_SESSION_ENABLED, false)
         set(value) {
             sharedPreferences.edit().putBoolean(KEY_SESSION_ENABLED, value).apply()
+        }
+
+    /**
+     * 最近一次成功拉取的积分余额快照 (毫积分字符串)，供断网时抽屉继续展示存量。
+     * 非凭证数据，明文落盘; 退出登录/换号时由 AccountSession 清空，避免串号。
+     */
+    @JvmStatic
+    var walletSnapshotMilli: String?
+        get() = sharedPreferences.getString(KEY_WALLET_MILLI, null)
+        set(value) {
+            sharedPreferences.edit().apply {
+                if (value == null) remove(KEY_WALLET_MILLI) else putString(KEY_WALLET_MILLI, value)
+            }.apply()
         }
 }

@@ -202,6 +202,44 @@ internal object AccountApiClient {
         }
     }
 
+    /**
+     * 积分钱包 (`GET /point-card/wallet`, 登录态)。
+     *
+     * 与好参谋共用同一服务端契约：`pointsBalanceMilli` 为毫积分字符串
+     * (BigInt 序列化，1000 毫积分 = 1 积分)，展示层除以 1000。
+     */
+    data class Wallet(val pointsBalanceMilli: String, val pointsExpireAt: String?)
+
+    /** 查询积分余额；401 等业务错误保留 [ApiException] 供调用方区分。 */
+    fun fetchWallet(accessToken: String, callback: (Result<Wallet>) -> Unit) {
+        executor.execute {
+            val result = runCatching {
+                val request = Request.Builder()
+                    .url(apiV1("/point-card/wallet"))
+                    .header("Authorization", "Bearer $accessToken")
+                    .get()
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    val envelope = parseEnvelope(response.body?.string())
+                    require(envelope != null) { "积分查询响应解析失败 (HTTP ${response.code})" }
+                    if (envelope.code != 200) {
+                        throw ApiException(
+                            envelope.code,
+                            envelope.msg ?: "积分查询失败 (${envelope.code})",
+                            envelope.data,
+                        )
+                    }
+                    val data = envelope.data ?: error("积分查询响应为空")
+                    Wallet(
+                        pointsBalanceMilli = data.optString("pointsBalanceMilli"),
+                        pointsExpireAt = data.optString("pointsExpireAt").takeIf { it.isNotEmpty() },
+                    )
+                }
+            }
+            callOnMain(callback, result)
+        }
+    }
+
     /** 退出登录: 最佳努力。任何网络错误都回调成功 (本地凭证随后照常清除)。 */
     fun logout(accessToken: String, callback: () -> Unit) {
         executor.execute {

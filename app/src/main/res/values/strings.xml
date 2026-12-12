@@ -230,6 +230,16 @@
     <string name="mgmt_text_session_expired">Session expired, please sign in again</string>
     <string name="mgmt_text_logout_confirm">Log out of account %1$s? The device will be disconnected.</string>
     <string name="mgmt_text_disconnecting">Disconnecting…</string>
+    <!-- @mgmt-hook H9: 抽屉账号分区积分余额与 80fafa 充值入口 (与好参谋同一钱包/商品页)。 -->
+    <string name="mgmt_text_points_balance">Points balance</string>
+    <string name="mgmt_text_points_value">%1$s points</string>
+    <string name="mgmt_text_points_offline_suffix"> (offline)</string>
+    <string name="mgmt_text_points_unknown">—</string>
+    <string name="mgmt_text_points_loading">Loading…</string>
+    <string name="mgmt_text_points_refresh_failed">Failed to load points balance</string>
+    <string name="mgmt_action_recharge">Recharge</string>
+    <string name="mgmt_text_recharge_subtitle">80fafa top-up store</string>
+    <string name="mgmt_text_recharge_open_browser">Opening 80fafa top-up page…</string>
     <!-- @mgmt-hook H8: 登录弹窗环境标识 (release=生产 / debug=开发, 按构建类型 source set 编译)。 -->
     <string name="mgmt_env_name_production">Production</string>
     <string name="mgmt_env_name_development">Development</string>

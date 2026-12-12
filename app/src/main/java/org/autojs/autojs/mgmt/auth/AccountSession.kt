@@ -227,6 +227,8 @@ object AccountSession {
         MgmtPref.sessionEnabled = false
         // 安全: 连同租户接入码一并清除, 防止下一个登录账号网络失败时沿用上一租户 matchCode。
         MgmtPref.secret = ""
+        // 积分快照同样属于账号数据: 退出后不得在抽屉里显示上一账号余额。
+        MgmtPref.walletSnapshotMilli = null
     }
 
     private fun publishLoggedIn() {
