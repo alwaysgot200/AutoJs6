@@ -44,7 +44,12 @@ object Mgmt {
      */
     const val RECHARGE_URL = "https://www.80fafa.com/Goods/EB827AC2D47CA617"
 
-    /** 套餐/订阅页站内目标（U5：自助查看设备额度/到期并购买套餐）。 */
+    /**
+     * 套餐/订阅页站内目标（U5：自助查看设备额度/到期并购买套餐）。
+     *
+     * 产品上下文与市场页保持一致（`product=autojs6&source=client`）；市场页的
+     * `PRODUCT_QUERY` 位于其 private companion，跨文件不可见，此处置为独立常量。
+     */
     private const val SUBSCRIPTIONS_TARGET = "/admin/market/subscriptions?product=autojs6&source=client"
 
     /**
