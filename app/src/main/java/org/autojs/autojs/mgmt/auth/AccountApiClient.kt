@@ -203,6 +203,45 @@ internal object AccountApiClient {
     }
 
     /**
+     * 申请 Web 单点登录一次性 ticket (`POST /auth/web-ticket`, 60 秒、一次性)。
+     *
+     * 用于在系统浏览器打开平台站内页（套餐/订阅页等），免去二次登录；
+     * `target` 必须是 `/admin/` 开头的站内路径，由服务端强校验。
+     */
+    fun requestWebTicket(
+        accessToken: String,
+        target: String,
+        callback: (Result<String>) -> Unit,
+    ) {
+        executor.execute {
+            val result = runCatching {
+                val payload = JSONObject()
+                    .put("target", target)
+                    .put("clientId", "autojs6")
+                val request = Request.Builder()
+                    .url(apiV1("/auth/web-ticket"))
+                    .header("Authorization", "Bearer $accessToken")
+                    .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    val envelope = parseEnvelope(response.body?.string())
+                    require(envelope != null) { "SSO 响应解析失败 (HTTP ${response.code})" }
+                    if (envelope.code != 200) {
+                        throw ApiException(
+                            envelope.code,
+                            envelope.msg ?: "SSO 申请失败 (${envelope.code})",
+                            envelope.data,
+                        )
+                    }
+                    val data = envelope.data ?: error("SSO 响应为空")
+                    data.optString("ticket").takeIf { it.isNotEmpty() } ?: error("SSO 响应缺少 ticket")
+                }
+            }
+            callOnMain(callback, result)
+        }
+    }
+
+    /**
      * 积分钱包 (`GET /point-card/wallet`, 登录态)。
      *
      * 与好参谋共用同一服务端契约：`pointsBalanceMilli` 为毫积分字符串

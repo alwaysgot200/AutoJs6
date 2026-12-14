@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import org.autojs.autojs.engine.ScriptEngineService
+import org.autojs.autojs.mgmt.auth.AccountApiClient
 import org.autojs.autojs.mgmt.auth.AccountSession
 import org.autojs.autojs.mgmt.client.AccessCodeClient
 import org.autojs.autojs.mgmt.client.ManagementPlatformClient
@@ -42,6 +43,9 @@ object Mgmt {
      * 后续更换点卡商品时只改本常量; 抽屉「充值」入口一律走 [openRecharge]。
      */
     const val RECHARGE_URL = "https://www.80fafa.com/Goods/EB827AC2D47CA617"
+
+    /** 套餐/订阅页站内目标（U5：自助查看设备额度/到期并购买套餐）。 */
+    private const val SUBSCRIPTIONS_TARGET = "/admin/market/subscriptions?product=autojs6&source=client"
 
     /**
      * FGS 启动被系统拒绝时的重试延迟 (毫秒)。
@@ -251,6 +255,39 @@ object Mgmt {
         }.onFailure {
             Log.w(TAG, "open recharge page failed: ${it.message}")
             ViewUtils.showToast(context, it.message ?: "open browser failed", true)
+        }
+    }
+
+    /**
+     * 套餐/订阅入口（全平台积分计费方案 U5）: 已登录先申请一次性 Web SSO ticket,
+     * 再用系统浏览器打开 `/admin/sso#ticket=...` 落到「我的订阅」（菜单 3105）；
+     * APP 内不内嵌购买/支付页（与充值入口一致）。未登录提示先登录。
+     */
+    @JvmStatic
+    fun openSubscriptions(context: Context) {
+        val token = AccountSession.accessToken()
+        if (!AccountSession.isLoggedIn || token.isNullOrEmpty()) {
+            ViewUtils.showToast(context, R.string.mgmt_text_session_expired)
+            return
+        }
+        AccountApiClient.requestWebTicket(token, SUBSCRIPTIONS_TARGET) { result ->
+            result
+                .onSuccess { ticket ->
+                    runCatching {
+                        val url = "${MgmtServerConfig.serverBaseUrl()}/admin/sso#ticket=${Uri.encode(ticket)}"
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }.onFailure {
+                        Log.w(TAG, "open subscriptions failed: ${it.message}")
+                        ViewUtils.showToast(context, it.message ?: "open subscriptions failed", true)
+                    }
+                }
+                .onFailure {
+                    Log.w(TAG, "request subscriptions ticket failed: ${it.message}")
+                    ViewUtils.showToast(context, it.message ?: "open subscriptions failed", true)
+                }
         }
     }
 

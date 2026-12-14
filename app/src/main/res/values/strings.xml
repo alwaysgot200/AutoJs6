@@ -238,6 +238,7 @@
     <string name="mgmt_text_points_loading">Loading…</string>
     <string name="mgmt_text_points_refresh_failed">Failed to load points balance</string>
     <string name="mgmt_action_recharge">Recharge</string>
+    <string name="mgmt_action_subscriptions">My plan</string>
     <string name="mgmt_text_recharge_subtitle">80fafa top-up store</string>
     <string name="mgmt_text_recharge_open_browser">Opening 80fafa top-up page…</string>
     <!-- @mgmt-hook H8: 登录弹窗环境标识 (release=生产 / debug=开发, 按构建类型 source set 编译)。 -->

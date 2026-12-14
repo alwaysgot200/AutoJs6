@@ -165,13 +165,21 @@ object MgmtPlatformLoginMenu {
             }
         }
 
+        val subscriptions = MgmtMarkerItem(R.drawable.mgmt_ic_store, R.string.mgmt_action_subscriptions).apply {
+            setAction { holder ->
+                rememberRecyclerView(holder)
+                // 套餐/订阅页经 SSO ticket 在系统浏览器打开（U5），APP 内不内嵌支付页。
+                Mgmt.openSubscriptions(holder.itemView.context.applicationContext)
+            }
+        }
+
         val logout = MgmtMarkerItem(R.drawable.mgmt_ic_login, R.string.mgmt_action_logout).apply {
             setAction { holder ->
                 rememberRecyclerView(holder)
                 confirmLogout(holder.itemView.context)
             }
         }
-        return listOf(primary, points, recharge, logout, marketItem)
+        return listOf(primary, points, recharge, subscriptions, logout, marketItem)
     }
 
     // endregion

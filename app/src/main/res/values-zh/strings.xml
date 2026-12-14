@@ -1493,6 +1493,7 @@
     <string name="mgmt_text_points_loading">正在获取…</string>
     <string name="mgmt_text_points_refresh_failed">积分余额获取失败</string>
     <string name="mgmt_action_recharge">充值</string>
+    <string name="mgmt_action_subscriptions">我的套餐</string>
     <string name="mgmt_text_recharge_subtitle">80fafa 充值商城</string>
     <string name="mgmt_text_recharge_open_browser">正在打开 80fafa 充值页…</string>
     <!-- @mgmt-hook H8: 登录弹窗环境标识 (release=生产 / debug=开发, 按构建类型 source set 编译)。 -->
