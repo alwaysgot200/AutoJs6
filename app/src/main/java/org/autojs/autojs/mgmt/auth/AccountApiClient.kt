@@ -24,7 +24,7 @@ import org.json.JSONObject
  * 不加 isEncrypt 头, 服务端明文 JSON 校验
  * (与 AGENTS.md §13.1 浏览器冒烟同一通道)。
  *
- * 设备授权（1000 积分 = 1 台/年，跨产品共享）：
+ * 设备授权（额度 = 产品套餐 `seats + bonusSeats`，按产品独立；旧积分折算已废止）：
  * - 登录必须带稳定 deviceId（与市场核销同一 DeviceFingerprint，换机才占新席位）；
  * - 7169 = 无可用额度（登录失败），7170 = 池满可踢（需确认框 + confirmTicket 重试），
  *   7171 = 占位并发冲突（稍后重试）。
@@ -196,6 +196,43 @@ internal object AccountApiClient {
                         )
                     }
                     Unit
+                }
+            }
+            callOnMain(callback, result)
+        }
+    }
+
+    /**
+     * 产品套餐购买链接 (`GET /commerce/product-plans/pay-url`)。
+     *
+     * 商品 ID 由服务端 `product_plan.pay_product_id` 定义，客户端不得写死 80fafa 商品；
+     * 未配置商品 ID 时服务端返回 7187，这里按 [ApiException] 抛给 UI 提示联系运营。
+     */
+    fun requestPlanPayUrl(
+        accessToken: String,
+        productKey: String,
+        callback: (Result<String>) -> Unit,
+    ) {
+        executor.execute {
+            val result = runCatching {
+                val query = java.net.URLEncoder.encode(productKey, "UTF-8")
+                val request = Request.Builder()
+                    .url(apiV1("/commerce/product-plans/pay-url?productKey=$query"))
+                    .header("Authorization", "Bearer $accessToken")
+                    .get()
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    val envelope = parseEnvelope(response.body?.string())
+                    require(envelope != null) { "购买链接响应解析失败 (HTTP ${response.code})" }
+                    if (envelope.code != 200) {
+                        throw ApiException(
+                            envelope.code,
+                            envelope.msg ?: "购买链接获取失败 (${envelope.code})",
+                            envelope.data,
+                        )
+                    }
+                    val data = envelope.data ?: error("购买链接响应为空")
+                    data.optString("payUrl").takeIf { it.isNotEmpty() } ?: error("购买链接响应缺少 payUrl")
                 }
             }
             callOnMain(callback, result)

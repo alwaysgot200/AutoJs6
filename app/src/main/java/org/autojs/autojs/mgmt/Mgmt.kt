@@ -39,12 +39,6 @@ object Mgmt {
     private const val TAG = "Mgmt"
 
     /**
-     * 充值/购买商品页 (单一配置点): 与好参谋共用 80fafa 商城商品页。
-     * 后续更换点卡商品时只改本常量; 抽屉「充值」入口一律走 [openRecharge]。
-     */
-    const val RECHARGE_URL = "https://www.80fafa.com/Goods/EB827AC2D47CA617"
-
-    /**
      * 套餐/订阅页站内目标（U5：自助查看设备额度/到期并购买套餐）。
      *
      * 产品上下文与市场页保持一致（`product=autojs6&source=client`）；市场页的
@@ -248,18 +242,33 @@ object Mgmt {
     }
 
     /**
-     * 充值入口: 系统浏览器打开 80fafa 商品页 (与注册一致, APP 内不内嵌支付页)。
+     * 充值入口: 系统浏览器打开服务端下发的 80fafa 商品页
+     * (`product_plan.pay_product_id` 拼出的 payUrl; 商品 ID 不写死在客户端)。
      */
     @JvmStatic
     fun openRecharge(context: Context) {
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(RECHARGE_URL))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            ViewUtils.showToast(context, R.string.mgmt_text_recharge_open_browser)
-        }.onFailure {
-            Log.w(TAG, "open recharge page failed: ${it.message}")
-            ViewUtils.showToast(context, it.message ?: "open browser failed", true)
+        val token = AccountSession.accessToken()
+        if (!AccountSession.isLoggedIn || token.isNullOrEmpty()) {
+            ViewUtils.showToast(context, R.string.mgmt_text_session_expired)
+            return
+        }
+        AccountApiClient.requestPlanPayUrl(token, "autojs6") { result ->
+            result
+                .onSuccess { url ->
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                        ViewUtils.showToast(context, R.string.mgmt_text_recharge_open_browser)
+                    }.onFailure {
+                        Log.w(TAG, "open recharge page failed: ${it.message}")
+                        ViewUtils.showToast(context, it.message ?: "open browser failed", true)
+                    }
+                }
+                .onFailure {
+                    Log.w(TAG, "request recharge url failed: ${it.message}")
+                    ViewUtils.showToast(context, it.message ?: "open recharge page failed", true)
+                }
         }
     }
 
